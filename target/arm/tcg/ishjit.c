@@ -38,6 +38,7 @@
 #include "accel/tcg/tb-jmp-cache.h"
 #include "accel/tcg/tb-hash.h"
 #include "tcg/tcg-ldst.h"
+#include "qemu/atomic128.h"
 #include "exec/cpu_ldst.h"
 #include "exec/memopidx.h"
 
@@ -1989,6 +1990,22 @@ static uint64_t ishjit_cmpxchg(CPUARMState *env, int sz, uint64_t a,
     }
 }
 
+/*
+ * 128-bit compare-and-swap (CASP, LDXP/STXP pairs). Builds with the TCTI
+ * interpreter have no cpu_atomic_cmpxchgo_le_mmu (accel/tcg/cputlb.c), but
+ * they never run ishjit (ishjit=on is only given with JIT), so only the JIT
+ * build needs it.
+ */
+static Int128 ij_cmpxchgo(CPUARMState *env, uint64_t addr, Int128 c, Int128 v,
+                          MemOpIdx oi, uintptr_t ra)
+{
+#if (defined(CONFIG_ATOMIC128) && !defined(CONFIG_TCG_THREADED_INTERPRETER)) || HAVE_CMPXCHG128
+    return cpu_atomic_cmpxchgo_le_mmu(env, addr, c, v, oi, ra);
+#else
+    g_assert_not_reached();
+#endif
+}
+
 void ishjit_atomic_slow(CPUARMState *env, uint64_t addr, uint32_t insn,
                         uintptr_t ra, int mmu_idx);
 void ishjit_atomic_slow(CPUARMState *env, uint64_t addr, uint32_t insn,
@@ -2082,7 +2099,7 @@ void ishjit_atomic_slow(CPUARMState *env, uint64_t addr, uint32_t insn,
                 IJ_SETX(m.rs, (uint32_t)old);
                 IJ_SETX(m.rs + 1, old >> 32);
             } else {
-                Int128 o = cpu_atomic_cmpxchgo_le_mmu(
+                Int128 o = ij_cmpxchgo(
                     env, addr, int128_make128(IJ_X(m.rs), IJ_X(m.rs + 1)),
                     int128_make128(IJ_X(m.rt), IJ_X(rt2)), o128, ra);
 
@@ -2116,7 +2133,7 @@ void ishjit_atomic_slow(CPUARMState *env, uint64_t addr, uint32_t insn,
                     old = cpu_atomic_cmpxchgq_le_mmu(env, addr, env->exclusive_val, v, o64, ra);
                     status = old != env->exclusive_val;
                 } else {
-                    Int128 o = cpu_atomic_cmpxchgo_le_mmu(
+                    Int128 o = ij_cmpxchgo(
                         env, addr, int128_make128(env->exclusive_val, env->exclusive_high),
                         int128_make128(IJ_X(m.rt), IJ_X(rt2)), o128, ra);
 
