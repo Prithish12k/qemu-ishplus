@@ -676,6 +676,17 @@ static struct virtio_input_config virtio_stylus_config[] = {
             .version = const_le16(0x0001),
         },
     },{
+        .select    = VIRTIO_INPUT_CFG_EV_BITS,
+        .subsel    = EV_ABS,
+        .size      = 4,
+        .u.bitmap  = {
+            (1 << ABS_X) | (1 << ABS_Y) | (1 << ABS_Z),
+            0,
+            0,
+            (1 << (ABS_PRESSURE - 24)) | (1 << (ABS_DISTANCE - 24)) |
+            (1 << (ABS_TILT_X - 24)) | (1 << (ABS_TILT_Y - 24)),
+        },
+    },{
         .select    = VIRTIO_INPUT_CFG_ABS_INFO,
         .subsel    = ABS_X,
         .size      = sizeof(virtio_input_absinfo),
@@ -738,15 +749,6 @@ static void virtio_stylus_init(Object *obj)
         BTN_STYLUS,
         BTN_STYLUS2,
     };
-    unsigned short abs_bits[] = {
-        ABS_X,
-        ABS_Y,
-        ABS_PRESSURE,
-        ABS_DISTANCE,
-        ABS_TILT_X,
-        ABS_TILT_Y,
-        ABS_Z,
-    };
 
     vhid->handler = &virtio_stylus_handler;
     virtio_input_init_config(vinput, virtio_stylus_config);
@@ -756,9 +758,6 @@ static void virtio_stylus_init(Object *obj)
     virtio_input_extend_config(vinput, key_bits,
                                ARRAY_SIZE(key_bits),
                                VIRTIO_INPUT_CFG_EV_BITS, EV_KEY);
-    virtio_input_extend_config(vinput, abs_bits,
-                               ARRAY_SIZE(abs_bits),
-                               VIRTIO_INPUT_CFG_EV_BITS, EV_ABS);
 }
 
 static inline void virtio_stylus_emit(VirtIOInput *vinput, uint16_t type,
