@@ -13,6 +13,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
+#include "hw/virtio/virtio-input.h"
 #include "ui/console.h"
 #include "ui/input.h"
 #include "ui/surface.h"
@@ -42,6 +43,10 @@ void ishplus_input_motion(int dx, int dy);
 void ishplus_input_key(int usb_usage, int down);
 void ishplus_input_touch(int slot, int type, int x, int y);
 void ishplus_input_touch_sync(void);
+void ishplus_input_stylus(int in_proximity, int touching,
+                          int x, int y, int pressure, int distance,
+                          int tilt_x, int tilt_y, int rotation,
+                          int btn1, int btn2);
 void ishplus_gpu_pause(int pause);
 
 /*
@@ -438,6 +443,26 @@ void ishplus_input_touch_sync(void)
     lock(&locked);
     if (input_console()) {
         qemu_input_event_sync();
+    }
+    unlock(locked);
+}
+
+void ishplus_input_stylus(int in_proximity, int touching,
+                          int x, int y, int pressure, int distance,
+                          int tilt_x, int tilt_y, int rotation,
+                          int btn1, int btn2)
+{
+    bool locked;
+    QemuConsole *con;
+
+    lock(&locked);
+    con = input_console();
+    if (con) {
+        virtio_stylus_send_event(in_proximity, touching, x, y,
+                                 surface_size(con, false),
+                                 surface_size(con, true),
+                                 pressure, distance, tilt_x, tilt_y,
+                                 rotation, btn1, btn2);
     }
     unlock(locked);
 }

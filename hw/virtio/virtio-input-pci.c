@@ -30,6 +30,7 @@ struct VirtIOInputPCI {
 #define TYPE_VIRTIO_MOUSE_PCI      "virtio-mouse-pci"
 #define TYPE_VIRTIO_TABLET_PCI     "virtio-tablet-pci"
 #define TYPE_VIRTIO_MULTITOUCH_PCI "virtio-multitouch-pci"
+#define TYPE_VIRTIO_STYLUS_PCI     "virtio-stylus-pci"
 OBJECT_DECLARE_SIMPLE_TYPE(VirtIOInputHIDPCI, VIRTIO_INPUT_HID_PCI)
 
 struct VirtIOInputHIDPCI {
@@ -110,6 +111,14 @@ static void virtio_multitouch_initfn(Object *obj)
                                 TYPE_VIRTIO_MULTITOUCH);
 }
 
+static void virtio_stylus_initfn(Object *obj)
+{
+    VirtIOInputHIDPCI *dev = VIRTIO_INPUT_HID_PCI(obj);
+
+    virtio_instance_init_common(obj, &dev->vdev, sizeof(dev->vdev),
+                                TYPE_VIRTIO_STYLUS);
+}
+
 static const TypeInfo virtio_input_pci_info = {
     .name          = TYPE_VIRTIO_INPUT_PCI,
     .parent        = TYPE_VIRTIO_PCI,
@@ -155,6 +164,13 @@ static const VirtioPCIDeviceTypeInfo virtio_multitouch_pci_info = {
     .instance_init = virtio_multitouch_initfn,
 };
 
+static const VirtioPCIDeviceTypeInfo virtio_stylus_pci_info = {
+    .generic_name  = TYPE_VIRTIO_STYLUS_PCI,
+    .parent        = TYPE_VIRTIO_INPUT_HID_PCI,
+    .instance_size = sizeof(VirtIOInputHIDPCI),
+    .instance_init = virtio_stylus_initfn,
+};
+
 static void virtio_pci_input_register(void)
 {
     /* Base types: */
@@ -166,6 +182,7 @@ static void virtio_pci_input_register(void)
     virtio_pci_types_register(&virtio_mouse_pci_info);
     virtio_pci_types_register(&virtio_tablet_pci_info);
     virtio_pci_types_register(&virtio_multitouch_pci_info);
+    virtio_pci_types_register(&virtio_stylus_pci_info);
 }
 
 type_init(virtio_pci_input_register)

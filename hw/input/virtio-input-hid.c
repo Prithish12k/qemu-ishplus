@@ -20,6 +20,7 @@
 #define VIRTIO_ID_NAME_MOUSE        "QEMU Virtio Mouse"
 #define VIRTIO_ID_NAME_TABLET       "QEMU Virtio Tablet"
 #define VIRTIO_ID_NAME_MULTITOUCH   "QEMU Virtio MultiTouch"
+#define VIRTIO_ID_NAME_STYLUS       "QEMU Virtio Stylus"
 
 /* ----------------------------------------------------------------- */
 
@@ -203,6 +204,15 @@ static void virtio_input_handle_sync(DeviceState *dev)
     virtio_input_send(vinput, &event);
 }
 
+static const QemuInputHandler virtio_stylus_handler = {
+    .name  = VIRTIO_ID_NAME_STYLUS,
+    .mask  = 0,
+    .event = virtio_input_handle_event,
+    .sync  = virtio_input_handle_sync,
+};
+
+static VirtIOInput *virtio_stylus_device;
+
 static void virtio_input_hid_realize(DeviceState *dev, Error **errp)
 {
     VirtIOInputHID *vhid = VIRTIO_INPUT_HID(dev);
@@ -211,11 +221,17 @@ static void virtio_input_hid_realize(DeviceState *dev, Error **errp)
     if (vhid->display && vhid->hs) {
         qemu_input_handler_bind(vhid->hs, vhid->display, vhid->head, NULL);
     }
+    if (vhid->handler == &virtio_stylus_handler) {
+        virtio_stylus_device = VIRTIO_INPUT(dev);
+    }
 }
 
 static void virtio_input_hid_unrealize(DeviceState *dev)
 {
     VirtIOInputHID *vhid = VIRTIO_INPUT_HID(dev);
+    if (virtio_stylus_device == VIRTIO_INPUT(dev)) {
+        virtio_stylus_device = NULL;
+    }
     qemu_input_handler_unregister(vhid->hs);
 }
 
@@ -645,6 +661,168 @@ static const TypeInfo virtio_multitouch_info = {
 
 /* ----------------------------------------------------------------- */
 
+static struct virtio_input_config virtio_stylus_config[] = {
+    {
+        .select    = VIRTIO_INPUT_CFG_ID_NAME,
+        .size      = sizeof(VIRTIO_ID_NAME_STYLUS),
+        .u.string  = VIRTIO_ID_NAME_STYLUS,
+    },{
+        .select    = VIRTIO_INPUT_CFG_ID_DEVIDS,
+        .size      = sizeof(struct virtio_input_devids),
+        .u.ids     = {
+            .bustype = const_le16(BUS_VIRTUAL),
+            .vendor  = const_le16(0x0627),
+            .product = const_le16(0x0004),
+            .version = const_le16(0x0001),
+        },
+    },{
+        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+        .subsel    = ABS_X,
+        .size      = sizeof(virtio_input_absinfo),
+        .u.abs.min = const_le32(INPUT_EVENT_ABS_MIN),
+        .u.abs.max = const_le32(INPUT_EVENT_ABS_MAX),
+        .u.abs.res = const_le32(100),
+    },{
+        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+        .subsel    = ABS_Y,
+        .size      = sizeof(virtio_input_absinfo),
+        .u.abs.min = const_le32(INPUT_EVENT_ABS_MIN),
+        .u.abs.max = const_le32(INPUT_EVENT_ABS_MAX),
+        .u.abs.res = const_le32(100),
+    },{
+        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+        .subsel    = ABS_PRESSURE,
+        .size      = sizeof(virtio_input_absinfo),
+        .u.abs.min = const_le32(0),
+        .u.abs.max = const_le32(4096),
+    },{
+        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+        .subsel    = ABS_DISTANCE,
+        .size      = sizeof(virtio_input_absinfo),
+        .u.abs.min = const_le32(0),
+        .u.abs.max = const_le32(1024),
+    },{
+        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+        .subsel    = ABS_TILT_X,
+        .size      = sizeof(virtio_input_absinfo),
+        .u.abs.min = const_le32((uint32_t)-90),
+        .u.abs.max = const_le32(90),
+        .u.abs.res = const_le32(57),
+    },{
+        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+        .subsel    = ABS_TILT_Y,
+        .size      = sizeof(virtio_input_absinfo),
+        .u.abs.min = const_le32((uint32_t)-90),
+        .u.abs.max = const_le32(90),
+        .u.abs.res = const_le32(57),
+    },{
+        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+        .subsel    = ABS_Z,
+        .size      = sizeof(virtio_input_absinfo),
+        .u.abs.min = const_le32(0),
+        .u.abs.max = const_le32(3600),
+    },
+    { /* end of list */ },
+};
+
+static void virtio_stylus_init(Object *obj)
+{
+    VirtIOInputHID *vhid = VIRTIO_INPUT_HID(obj);
+    VirtIOInput *vinput = VIRTIO_INPUT(obj);
+    unsigned short abs_props[] = {
+        INPUT_PROP_DIRECT,
+    };
+    unsigned short key_bits[] = {
+        BTN_TOOL_PEN,
+        BTN_TOUCH,
+        BTN_STYLUS,
+        BTN_STYLUS2,
+    };
+    unsigned short abs_bits[] = {
+        ABS_X,
+        ABS_Y,
+        ABS_PRESSURE,
+        ABS_DISTANCE,
+        ABS_TILT_X,
+        ABS_TILT_Y,
+        ABS_Z,
+    };
+
+    vhid->handler = &virtio_stylus_handler;
+    virtio_input_init_config(vinput, virtio_stylus_config);
+    virtio_input_extend_config(vinput, abs_props,
+                               ARRAY_SIZE(abs_props),
+                               VIRTIO_INPUT_CFG_PROP_BITS, 0);
+    virtio_input_extend_config(vinput, key_bits,
+                               ARRAY_SIZE(key_bits),
+                               VIRTIO_INPUT_CFG_EV_BITS, EV_KEY);
+    virtio_input_extend_config(vinput, abs_bits,
+                               ARRAY_SIZE(abs_bits),
+                               VIRTIO_INPUT_CFG_EV_BITS, EV_ABS);
+}
+
+static inline void virtio_stylus_emit(VirtIOInput *vinput, uint16_t type,
+                                      uint16_t code, uint32_t value)
+{
+    virtio_input_event ev = {
+        .type  = cpu_to_le16(type),
+        .code  = cpu_to_le16(code),
+        .value = cpu_to_le32(value),
+    };
+    virtio_input_send(vinput, &ev);
+}
+
+void virtio_stylus_send_event(int in_proximity, int touching,
+                              int x, int y, int max_x, int max_y,
+                              int pressure, int distance,
+                              int tilt_x, int tilt_y, int rotation,
+                              int stylus_btn1, int stylus_btn2)
+{
+    VirtIOInput *vinput = virtio_stylus_device;
+
+    if (!vinput || !vinput->active) {
+        return;
+    }
+
+    if (in_proximity) {
+        int sx = qemu_input_scale_axis(x, 0, max_x > 0 ? max_x : 1,
+                                       INPUT_EVENT_ABS_MIN, INPUT_EVENT_ABS_MAX);
+        int sy = qemu_input_scale_axis(y, 0, max_y > 0 ? max_y : 1,
+                                       INPUT_EVENT_ABS_MIN, INPUT_EVENT_ABS_MAX);
+        if (pressure < 0) { pressure = 0; } else if (pressure > 4096) { pressure = 4096; }
+        if (distance < 0) { distance = 0; } else if (distance > 1024) { distance = 1024; }
+        if (tilt_x < -90) { tilt_x = -90; } else if (tilt_x > 90) { tilt_x = 90; }
+        if (tilt_y < -90) { tilt_y = -90; } else if (tilt_y > 90) { tilt_y = 90; }
+        if (rotation < 0) { rotation = 0; } else if (rotation > 3600) { rotation = 3600; }
+
+        virtio_stylus_emit(vinput, EV_ABS, ABS_X, (uint32_t)sx);
+        virtio_stylus_emit(vinput, EV_ABS, ABS_Y, (uint32_t)sy);
+        virtio_stylus_emit(vinput, EV_ABS, ABS_PRESSURE, (uint32_t)pressure);
+        virtio_stylus_emit(vinput, EV_ABS, ABS_DISTANCE, (uint32_t)distance);
+        virtio_stylus_emit(vinput, EV_ABS, ABS_TILT_X, (uint32_t)tilt_x);
+        virtio_stylus_emit(vinput, EV_ABS, ABS_TILT_Y, (uint32_t)tilt_y);
+        virtio_stylus_emit(vinput, EV_ABS, ABS_Z, (uint32_t)rotation);
+    } else {
+        virtio_stylus_emit(vinput, EV_ABS, ABS_PRESSURE, 0);
+        virtio_stylus_emit(vinput, EV_ABS, ABS_DISTANCE, 0);
+    }
+
+    virtio_stylus_emit(vinput, EV_KEY, BTN_TOOL_PEN, in_proximity ? 1 : 0);
+    virtio_stylus_emit(vinput, EV_KEY, BTN_TOUCH, (in_proximity && touching) ? 1 : 0);
+    virtio_stylus_emit(vinput, EV_KEY, BTN_STYLUS, stylus_btn1 ? 1 : 0);
+    virtio_stylus_emit(vinput, EV_KEY, BTN_STYLUS2, stylus_btn2 ? 1 : 0);
+    virtio_stylus_emit(vinput, EV_SYN, SYN_REPORT, 0);
+}
+
+static const TypeInfo virtio_stylus_info = {
+    .name          = TYPE_VIRTIO_STYLUS,
+    .parent        = TYPE_VIRTIO_INPUT_HID,
+    .instance_size = sizeof(VirtIOInputHID),
+    .instance_init = virtio_stylus_init,
+};
+
+/* ----------------------------------------------------------------- */
+
 static void virtio_register_types(void)
 {
     type_register_static(&virtio_input_hid_info);
@@ -652,6 +830,7 @@ static void virtio_register_types(void)
     type_register_static(&virtio_mouse_info);
     type_register_static(&virtio_tablet_info);
     type_register_static(&virtio_multitouch_info);
+    type_register_static(&virtio_stylus_info);
 }
 
 type_init(virtio_register_types)

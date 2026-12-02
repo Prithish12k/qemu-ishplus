@@ -17,6 +17,7 @@
   ishplus_input_motion;
   ishplus_input_touch;
   ishplus_input_touch_sync;
+  ishplus_input_stylus;
   ishplus_audio_available;
   ishplus_display_set_gpu_frames;
   bql_lock_impl;

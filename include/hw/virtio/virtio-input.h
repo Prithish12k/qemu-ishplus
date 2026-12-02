@@ -31,6 +31,7 @@ OBJECT_DECLARE_TYPE(VirtIOInput, VirtIOInputClass,
 #define TYPE_VIRTIO_MOUSE      "virtio-mouse-device"
 #define TYPE_VIRTIO_TABLET     "virtio-tablet-device"
 #define TYPE_VIRTIO_MULTITOUCH "virtio-multitouch-device"
+#define TYPE_VIRTIO_STYLUS     "virtio-stylus-device"
 
 OBJECT_DECLARE_SIMPLE_TYPE(VirtIOInputHID, VIRTIO_INPUT_HID)
 #define VIRTIO_INPUT_HID_GET_PARENT_CLASS(obj) \
@@ -113,5 +114,10 @@ void virtio_input_add_config(VirtIOInput *vinput,
                              virtio_input_config *config);
 void virtio_input_idstr_config(VirtIOInput *vinput,
                                uint8_t select, const char *string);
+void virtio_stylus_send_event(int in_proximity, int touching,
+                              int x, int y, int max_x, int max_y,
+                              int pressure, int distance,
+                              int tilt_x, int tilt_y, int rotation,
+                              int stylus_btn1, int stylus_btn2);
 
 #endif /* QEMU_VIRTIO_INPUT_H */
