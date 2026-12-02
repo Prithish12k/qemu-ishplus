@@ -153,6 +153,8 @@ static void virtio_input_handle_event(DeviceState *dev, QemuConsole *src,
             event.value = cpu_to_le32(mtt->value);
             virtio_input_send(vinput, &event);
         } else {
+            uint32_t prev = vhid->mtt_active_slots;
+
             event.type  = cpu_to_le16(EV_ABS);
             event.code  = cpu_to_le16(ABS_MT_SLOT);
             event.value = cpu_to_le32(mtt->slot);
@@ -161,6 +163,26 @@ static void virtio_input_handle_event(DeviceState *dev, QemuConsole *src,
             event.code  = cpu_to_le16(ABS_MT_TRACKING_ID);
             event.value = cpu_to_le32(mtt->tracking_id);
             virtio_input_send(vinput, &event);
+
+            if (mtt->slot >= 0 && mtt->slot < 32) {
+                uint32_t bit = 1U << mtt->slot;
+                if (mtt->tracking_id >= 0) {
+                    vhid->mtt_active_slots |= bit;
+                } else {
+                    vhid->mtt_active_slots &= ~bit;
+                }
+            }
+            if (prev == 0 && vhid->mtt_active_slots != 0) {
+                event.type  = cpu_to_le16(EV_KEY);
+                event.code  = cpu_to_le16(BTN_TOUCH);
+                event.value = cpu_to_le32(1);
+                virtio_input_send(vinput, &event);
+            } else if (prev != 0 && vhid->mtt_active_slots == 0) {
+                event.type  = cpu_to_le16(EV_KEY);
+                event.code  = cpu_to_le16(BTN_TOUCH);
+                event.value = cpu_to_le32(0);
+                virtio_input_send(vinput, &event);
+            }
         }
         break;
     default:

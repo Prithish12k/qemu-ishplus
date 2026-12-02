@@ -40,6 +40,8 @@ void ishplus_input_scroll(int dx, int dy);
 void ishplus_input_set_relative(int relative);
 void ishplus_input_motion(int dx, int dy);
 void ishplus_input_key(int usb_usage, int down);
+void ishplus_input_touch(int slot, int type, int x, int y);
+void ishplus_input_touch_sync(void);
 void ishplus_gpu_pause(int pause);
 
 /*
@@ -387,6 +389,55 @@ void ishplus_input_key(int usb_usage, int down)
     con = input_console();
     if (con) {
         qemu_input_event_send_key_qcode(con, qcode, down);
+    }
+    unlock(locked);
+}
+
+/*
+ * Multi-touch: slot 0..(INPUT_EVENT_SLOTS_MAX - 1),
+ * type 0=BEGIN, 1=UPDATE, 2=END, 3=CANCEL, x/y in surface pixels.
+ */
+void ishplus_input_touch(int slot, int type, int x, int y)
+{
+    static const InputMultiTouchType types[] = {
+        INPUT_MULTI_TOUCH_TYPE_BEGIN,
+        INPUT_MULTI_TOUCH_TYPE_UPDATE,
+        INPUT_MULTI_TOUCH_TYPE_END,
+        INPUT_MULTI_TOUCH_TYPE_CANCEL,
+    };
+    bool locked;
+    QemuConsole *con;
+    InputMultiTouchType mtt_type;
+
+    if (slot < 0 || slot >= INPUT_EVENT_SLOTS_MAX || type < 0 || type > 3) {
+        return;
+    }
+    mtt_type = types[type];
+
+    lock(&locked);
+    con = input_console();
+    if (con) {
+        if (mtt_type == INPUT_MULTI_TOUCH_TYPE_END ||
+            mtt_type == INPUT_MULTI_TOUCH_TYPE_CANCEL) {
+            qemu_input_queue_mtt(con, mtt_type, slot, -1);
+        } else {
+            qemu_input_queue_mtt(con, mtt_type, slot, slot);
+            qemu_input_queue_mtt_abs(con, INPUT_AXIS_X, x, 0,
+                                     surface_size(con, false), slot, slot);
+            qemu_input_queue_mtt_abs(con, INPUT_AXIS_Y, y, 0,
+                                     surface_size(con, true), slot, slot);
+        }
+    }
+    unlock(locked);
+}
+
+void ishplus_input_touch_sync(void)
+{
+    bool locked;
+
+    lock(&locked);
+    if (input_console()) {
+        qemu_input_event_sync();
     }
     unlock(locked);
 }

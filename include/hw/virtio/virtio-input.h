@@ -90,6 +90,7 @@ struct VirtIOInputHID {
     QemuInputHandlerState             *hs;
     int                               ledstate;
     bool                              wheel_axis;
+    uint32_t                          mtt_active_slots;
 };
 
 struct VirtIOInputHost {
