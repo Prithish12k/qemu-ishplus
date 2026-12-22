@@ -20,6 +20,7 @@ bool ishplus_gpu_frames_wanted(void);
 void ishplus_gpu_frame(void *iosurface, int width, int height);
 int ishplus_display_state(void);
 unsigned int ishplus_display_generation(void);
+uint64_t ishplus_display_update_interval(void);
 
 /* virglrenderer's first context (its ctx 0), where the framebuffers are */
 static QEMUGLContext first_context;
@@ -33,12 +34,13 @@ static QEMUGLContext first_context;
 #endif
 
 /* The app holds a buffer while it shows it (IOSurfaceIncrementUseCount) */
-#define GPU_BUFFERS 4
+#define GPU_BUFFERS 6
 
 typedef struct gpu_buffer {
     IOSurfaceRef surface;
     EGLSurface pbuffer;
     egl_fb fb;
+    GLsync fence;
     uint64_t used;    /* when it last got a frame */
 } gpu_buffer;
 #endif
@@ -64,6 +66,10 @@ typedef struct egl_dpy {
 #ifdef __APPLE__
 static void gpu_buffer_destroy(gpu_buffer *buf)
 {
+    if (buf->fence) {
+        glDeleteSync(buf->fence);
+        buf->fence = NULL;
+    }
     if (buf->pbuffer != EGL_NO_SURFACE) {
         egl_fb_destroy(&buf->fb);    /* deletes the texture too */
         eglReleaseTexImage(qemu_egl_display, buf->pbuffer, EGL_BACK_BUFFER);
@@ -156,6 +162,8 @@ static bool gpu_buffer_create(gpu_buffer *buf, int width, int height)
 /* A buffer the app is not showing (or the least recent), of this size */
 static gpu_buffer *gpu_buffer_next(egl_dpy *edpy, int width, int height)
 {
+    gpu_buffer *best_ready = NULL;
+    gpu_buffer *best_unused = NULL;
     gpu_buffer *best = NULL;
 
     for (int i = 0; i < GPU_BUFFERS; i++) {
@@ -166,24 +174,40 @@ static gpu_buffer *gpu_buffer_next(egl_dpy *edpy, int width, int height)
     }
     for (int i = 0; i < GPU_BUFFERS; i++) {
         gpu_buffer *buf = &edpy->gpu[i];
-        if (buf->surface && !IOSurfaceIsInUse(buf->surface) &&
-            (!best || buf->used < best->used)) {
-            best = buf;
+        if (buf->surface && !IOSurfaceIsInUse(buf->surface)) {
+            if (!best_unused || buf->used < best_unused->used) {
+                best_unused = buf;
+            }
+            if ((!buf->fence ||
+                 glClientWaitSync(buf->fence, 0, 0) != GL_TIMEOUT_EXPIRED) &&
+                (!best_ready || buf->used < best_ready->used)) {
+                best_ready = buf;
+            }
         }
     }
-    if (best) {
-        return best;
-    }
-    for (int i = 0; i < GPU_BUFFERS; i++) {
-        if (!edpy->gpu[i].surface) {
-            return gpu_buffer_create(&edpy->gpu[i], width, height) ? &edpy->gpu[i] : NULL;
+    if (best_ready) {
+        best = best_ready;
+    } else {
+        for (int i = 0; i < GPU_BUFFERS; i++) {
+            if (!edpy->gpu[i].surface) {
+                return gpu_buffer_create(&edpy->gpu[i], width, height) ? &edpy->gpu[i] : NULL;
+            }
+        }
+        if (best_unused) {
+            best = best_unused;
+        } else {
+            /* All shown: the least recent */
+            for (int i = 0; i < GPU_BUFFERS; i++) {
+                if (!best || edpy->gpu[i].used < best->used) {
+                    best = &edpy->gpu[i];
+                }
+            }
         }
     }
-    /* All shown: the least recent */
-    for (int i = 0; i < GPU_BUFFERS; i++) {
-        if (!best || edpy->gpu[i].used < best->used) {
-            best = &edpy->gpu[i];
-        }
+    if (best && best->fence) {
+        glClientWaitSync(best->fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+        glDeleteSync(best->fence);
+        best->fence = NULL;
     }
     return best;
 }
@@ -213,8 +237,9 @@ static bool gpu_frame(egl_dpy *edpy)
     } else {
         egl_fb_blit(&buf->fb, &edpy->guest_fb, edpy->y_0_top);
     }
-    /* Done on the GPU before the app shows it */
-    glFinish();
+    /* Submit GPU work asynchronously; fence guards buffer reuse */
+    buf->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    glFlush();
     buf->used = ++edpy->gpu_frames;
     edpy->gpu_active = true;
     ishplus_gpu_frame(buf->surface, buf->fb.width, buf->fb.height);
@@ -235,6 +260,7 @@ static void egl_refresh(DisplayChangeListener *dcl)
 
     /* The app attached again, or asked for GPU frames: the screen it has
      * may be old, and an idle guest sends no new one */
+    edpy->dcl.update_interval = ishplus_display_update_interval();
     if (ishplus_display_state() == 1 && edpy->generation != ishplus_display_generation() &&
         edpy->guest_fb.texture && edpy->ds && first_context &&
         !qemu_console_is_gl_blocked(dcl->con)) {
@@ -319,10 +345,15 @@ static void egl_scanout_texture(DisplayChangeListener *dcl,
                          backing_width, backing_height, backing_id, false);
 
     /* dest framebuffer */
-    if (edpy->blit_fb.width  != backing_width ||
-        edpy->blit_fb.height != backing_height) {
-        egl_fb_destroy(&edpy->blit_fb);
-        egl_fb_setup_new_tex(&edpy->blit_fb, backing_width, backing_height);
+#ifdef __APPLE__
+    if (!ishplus_gpu_frames_wanted())
+#endif
+    {
+        if (edpy->blit_fb.width  != backing_width ||
+            edpy->blit_fb.height != backing_height) {
+            egl_fb_destroy(&edpy->blit_fb);
+            egl_fb_setup_new_tex(&edpy->blit_fb, backing_width, backing_height);
+        }
     }
 }
 
@@ -407,6 +438,13 @@ static void egl_scanout_flush(DisplayChangeListener *dcl,
         return;
     }
 #endif
+
+    if (edpy->blit_fb.width  != edpy->guest_fb.width ||
+        edpy->blit_fb.height != edpy->guest_fb.height) {
+        egl_fb_destroy(&edpy->blit_fb);
+        egl_fb_setup_new_tex(&edpy->blit_fb,
+                             edpy->guest_fb.width, edpy->guest_fb.height);
+    }
 
     if (edpy->cursor_fb.texture) {
         /* have cursor -> render using textures */

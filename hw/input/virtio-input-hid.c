@@ -213,6 +213,15 @@ static const QemuInputHandler virtio_stylus_handler = {
 
 static VirtIOInput *virtio_stylus_device;
 
+static struct {
+    bool valid;
+    int touching;
+    int sx, sy;
+    int pressure, distance;
+    int tilt_x, tilt_y, rotation;
+    int btn1, btn2;
+} virtio_stylus_state;
+
 static void virtio_input_hid_realize(DeviceState *dev, Error **errp)
 {
     VirtIOInputHID *vhid = VIRTIO_INPUT_HID(dev);
@@ -231,6 +240,7 @@ static void virtio_input_hid_unrealize(DeviceState *dev)
     VirtIOInputHID *vhid = VIRTIO_INPUT_HID(dev);
     if (virtio_stylus_device == VIRTIO_INPUT(dev)) {
         virtio_stylus_device = NULL;
+        virtio_stylus_state.valid = false;
     }
     qemu_input_handler_unregister(vhid->hs);
 }
@@ -242,6 +252,9 @@ static void virtio_input_hid_change_active(VirtIOInput *vinput)
     if (vinput->active) {
         qemu_input_handler_activate(vhid->hs);
     } else {
+        if (vinput == virtio_stylus_device) {
+            virtio_stylus_state.valid = false;
+        }
         qemu_input_handler_deactivate(vhid->hs);
     }
 }
@@ -783,34 +796,105 @@ void virtio_stylus_send_event(int in_proximity, int touching,
         return;
     }
 
-    if (in_proximity) {
-        int sx = qemu_input_scale_axis(x, 0, max_x > 0 ? max_x : 1,
-                                       INPUT_EVENT_ABS_MIN, INPUT_EVENT_ABS_MAX);
-        int sy = qemu_input_scale_axis(y, 0, max_y > 0 ? max_y : 1,
-                                       INPUT_EVENT_ABS_MIN, INPUT_EVENT_ABS_MAX);
-        if (pressure < 0) { pressure = 0; } else if (pressure > 4096) { pressure = 4096; }
-        if (distance < 0) { distance = 0; } else if (distance > 1024) { distance = 1024; }
-        if (tilt_x < -90) { tilt_x = -90; } else if (tilt_x > 90) { tilt_x = 90; }
-        if (tilt_y < -90) { tilt_y = -90; } else if (tilt_y > 90) { tilt_y = 90; }
-        if (rotation < 0) { rotation = 0; } else if (rotation > 3600) { rotation = 3600; }
-
-        virtio_stylus_emit(vinput, EV_ABS, ABS_X, (uint32_t)sx);
-        virtio_stylus_emit(vinput, EV_ABS, ABS_Y, (uint32_t)sy);
-        virtio_stylus_emit(vinput, EV_ABS, ABS_PRESSURE, (uint32_t)pressure);
-        virtio_stylus_emit(vinput, EV_ABS, ABS_DISTANCE, (uint32_t)distance);
-        virtio_stylus_emit(vinput, EV_ABS, ABS_TILT_X, (uint32_t)tilt_x);
-        virtio_stylus_emit(vinput, EV_ABS, ABS_TILT_Y, (uint32_t)tilt_y);
-        virtio_stylus_emit(vinput, EV_ABS, ABS_Z, (uint32_t)rotation);
-    } else {
-        virtio_stylus_emit(vinput, EV_ABS, ABS_PRESSURE, 0);
-        virtio_stylus_emit(vinput, EV_ABS, ABS_DISTANCE, 0);
+    if (!in_proximity) {
+        if (!virtio_stylus_state.valid) {
+            return;
+        }
+        if (virtio_stylus_state.pressure != 0) {
+            virtio_stylus_emit(vinput, EV_ABS, ABS_PRESSURE, 0);
+        }
+        if (virtio_stylus_state.distance != 0) {
+            virtio_stylus_emit(vinput, EV_ABS, ABS_DISTANCE, 0);
+        }
+        if (virtio_stylus_state.touching) {
+            virtio_stylus_emit(vinput, EV_KEY, BTN_TOUCH, 0);
+        }
+        if (virtio_stylus_state.btn1) {
+            virtio_stylus_emit(vinput, EV_KEY, BTN_STYLUS, 0);
+        }
+        if (virtio_stylus_state.btn2) {
+            virtio_stylus_emit(vinput, EV_KEY, BTN_STYLUS2, 0);
+        }
+        virtio_stylus_emit(vinput, EV_KEY, BTN_TOOL_PEN, 0);
+        virtio_stylus_emit(vinput, EV_SYN, SYN_REPORT, 0);
+        virtio_stylus_state.valid = false;
+        return;
     }
 
-    virtio_stylus_emit(vinput, EV_KEY, BTN_TOOL_PEN, in_proximity ? 1 : 0);
-    virtio_stylus_emit(vinput, EV_KEY, BTN_TOUCH, (in_proximity && touching) ? 1 : 0);
-    virtio_stylus_emit(vinput, EV_KEY, BTN_STYLUS, stylus_btn1 ? 1 : 0);
-    virtio_stylus_emit(vinput, EV_KEY, BTN_STYLUS2, stylus_btn2 ? 1 : 0);
-    virtio_stylus_emit(vinput, EV_SYN, SYN_REPORT, 0);
+    int sx = qemu_input_scale_axis(x, 0, max_x > 0 ? max_x : 1,
+                                   INPUT_EVENT_ABS_MIN, INPUT_EVENT_ABS_MAX);
+    int sy = qemu_input_scale_axis(y, 0, max_y > 0 ? max_y : 1,
+                                   INPUT_EVENT_ABS_MIN, INPUT_EVENT_ABS_MAX);
+    int touch = touching ? 1 : 0;
+    int b1 = stylus_btn1 ? 1 : 0;
+    int b2 = stylus_btn2 ? 1 : 0;
+    bool changed = false;
+
+    if (pressure < 0) { pressure = 0; } else if (pressure > 4096) { pressure = 4096; }
+    if (distance < 0) { distance = 0; } else if (distance > 1024) { distance = 1024; }
+    if (tilt_x < -90) { tilt_x = -90; } else if (tilt_x > 90) { tilt_x = 90; }
+    if (tilt_y < -90) { tilt_y = -90; } else if (tilt_y > 90) { tilt_y = 90; }
+    if (rotation < 0) { rotation = 0; } else if (rotation > 3600) { rotation = 3600; }
+
+    if (!virtio_stylus_state.valid || sx != virtio_stylus_state.sx) {
+        virtio_stylus_emit(vinput, EV_ABS, ABS_X, (uint32_t)sx);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || sy != virtio_stylus_state.sy) {
+        virtio_stylus_emit(vinput, EV_ABS, ABS_Y, (uint32_t)sy);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || pressure != virtio_stylus_state.pressure) {
+        virtio_stylus_emit(vinput, EV_ABS, ABS_PRESSURE, (uint32_t)pressure);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || distance != virtio_stylus_state.distance) {
+        virtio_stylus_emit(vinput, EV_ABS, ABS_DISTANCE, (uint32_t)distance);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || tilt_x != virtio_stylus_state.tilt_x) {
+        virtio_stylus_emit(vinput, EV_ABS, ABS_TILT_X, (uint32_t)tilt_x);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || tilt_y != virtio_stylus_state.tilt_y) {
+        virtio_stylus_emit(vinput, EV_ABS, ABS_TILT_Y, (uint32_t)tilt_y);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || rotation != virtio_stylus_state.rotation) {
+        virtio_stylus_emit(vinput, EV_ABS, ABS_Z, (uint32_t)rotation);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid) {
+        virtio_stylus_emit(vinput, EV_KEY, BTN_TOOL_PEN, 1);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || touch != virtio_stylus_state.touching) {
+        virtio_stylus_emit(vinput, EV_KEY, BTN_TOUCH, (uint32_t)touch);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || b1 != virtio_stylus_state.btn1) {
+        virtio_stylus_emit(vinput, EV_KEY, BTN_STYLUS, (uint32_t)b1);
+        changed = true;
+    }
+    if (!virtio_stylus_state.valid || b2 != virtio_stylus_state.btn2) {
+        virtio_stylus_emit(vinput, EV_KEY, BTN_STYLUS2, (uint32_t)b2);
+        changed = true;
+    }
+
+    if (changed) {
+        virtio_stylus_emit(vinput, EV_SYN, SYN_REPORT, 0);
+        virtio_stylus_state.valid = true;
+        virtio_stylus_state.touching = touch;
+        virtio_stylus_state.sx = sx;
+        virtio_stylus_state.sy = sy;
+        virtio_stylus_state.pressure = pressure;
+        virtio_stylus_state.distance = distance;
+        virtio_stylus_state.tilt_x = tilt_x;
+        virtio_stylus_state.tilt_y = tilt_y;
+        virtio_stylus_state.rotation = rotation;
+        virtio_stylus_state.btn1 = b1;
+        virtio_stylus_state.btn2 = b2;
+    }
 }
 
 static const TypeInfo virtio_stylus_info = {

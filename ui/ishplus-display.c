@@ -35,6 +35,8 @@ typedef struct IshplusDisplayCallbacks {
 int ishplus_display_attach(const IshplusDisplayCallbacks *callbacks);
 void ishplus_display_detach(void);
 void ishplus_display_set_size(int width, int height);
+void ishplus_display_set_refresh_rate(int refresh_rate_mhz);
+uint64_t ishplus_display_update_interval(void);
 void ishplus_input_pointer(int x, int y);
 void ishplus_input_button(int button, int down);
 void ishplus_input_scroll(int dx, int dy);
@@ -43,10 +45,13 @@ void ishplus_input_motion(int dx, int dy);
 void ishplus_input_key(int usb_usage, int down);
 void ishplus_input_touch(int slot, int type, int x, int y);
 void ishplus_input_touch_sync(void);
+void ishplus_input_touch_frame(const int *slots, const int *types,
+                               const int *xs, const int *ys, int count);
 void ishplus_input_stylus(int in_proximity, int touching,
                           int x, int y, int pressure, int distance,
                           int tilt_x, int tilt_y, int rotation,
                           int btn1, int btn2);
+void ishplus_input_stylus_batch(const int32_t *events, int count);
 void ishplus_gpu_pause(int pause);
 
 /*
@@ -74,6 +79,24 @@ static IshplusGpuFrame gpu_frame_callback;
 static bool ever_attached;
 static unsigned int generation;
 static void *gpu_frame_context;
+static int display_refresh_rate_mhz = 60000;
+
+uint64_t ishplus_display_update_interval(void)
+{
+    uint64_t ms;
+
+    if (!attached) {
+        return 0;
+    }
+    ms = display_refresh_rate_mhz >= 1000
+         ? (uint64_t)(1000000 / display_refresh_rate_mhz) : 16;
+    if (ms < 8) {
+        ms = 8;
+    } else if (ms > 30) {
+        ms = 30;
+    }
+    return ms;
+}
 
 static void lock(bool *locked)
 {
@@ -185,9 +208,10 @@ int ishplus_display_attach(const IshplusDisplayCallbacks *new_callbacks)
         memset(&listener, 0, sizeof(listener));
         listener.ops = &ops;
         listener.con = con;
+        attached = true;
+        listener.update_interval = ishplus_display_update_interval();
         /* Reports the current surface (dpy_gfx_switch) */
         register_displaychangelistener(&listener);
-        attached = true;
         ever_attached = true;
         generation++;
         ret = 0;
@@ -260,10 +284,36 @@ void ishplus_display_set_size(int width, int height)
         QemuUIInfo info = *dpy_get_ui_info(con);
         info.width = width;
         info.height = height;
+        info.refresh_rate = (uint32_t)display_refresh_rate_mhz;
         /* About 110 dpi, so the guest's DPI is ordinary */
         info.width_mm = width * 254 / 1100;
         info.height_mm = height * 254 / 1100;
         dpy_set_ui_info(con, &info, false);
+    }
+    unlock(locked);
+}
+
+void ishplus_display_set_refresh_rate(int refresh_rate_mhz)
+{
+    bool locked;
+    QemuConsole *con;
+
+    if (refresh_rate_mhz < 24000 || refresh_rate_mhz > 240000) {
+        return;
+    }
+    lock(&locked);
+    display_refresh_rate_mhz = refresh_rate_mhz;
+    if (attached) {
+        update_displaychangelistener(&listener, ishplus_display_update_interval());
+    }
+    con = attached ? listener.con : graphic_console();
+    if (con && dpy_ui_info_supported(con)) {
+        QemuUIInfo info = *dpy_get_ui_info(con);
+        if (info.width > 0 && info.height > 0 &&
+            info.refresh_rate != (uint32_t)display_refresh_rate_mhz) {
+            info.refresh_rate = (uint32_t)display_refresh_rate_mhz;
+            dpy_set_ui_info(con, &info, false);
+        }
     }
     unlock(locked);
 }
@@ -447,6 +497,55 @@ void ishplus_input_touch_sync(void)
     unlock(locked);
 }
 
+void ishplus_input_touch_frame(const int *slots, const int *types,
+                               const int *xs, const int *ys, int count)
+{
+    static const InputMultiTouchType mtt_types[] = {
+        INPUT_MULTI_TOUCH_TYPE_BEGIN,
+        INPUT_MULTI_TOUCH_TYPE_UPDATE,
+        INPUT_MULTI_TOUCH_TYPE_END,
+        INPUT_MULTI_TOUCH_TYPE_CANCEL,
+    };
+    bool locked;
+    QemuConsole *con;
+    bool sent = false;
+
+    if (!slots || !types || !xs || !ys || count <= 0) {
+        return;
+    }
+
+    lock(&locked);
+    con = input_console();
+    if (con) {
+        int w = surface_size(con, false);
+        int h = surface_size(con, true);
+        for (int i = 0; i < count; i++) {
+            int slot = slots[i];
+            int type = types[i];
+            if (slot < 0 || slot >= INPUT_EVENT_SLOTS_MAX ||
+                type < 0 || type > 3) {
+                continue;
+            }
+            InputMultiTouchType mtt_type = mtt_types[type];
+            if (mtt_type == INPUT_MULTI_TOUCH_TYPE_END ||
+                mtt_type == INPUT_MULTI_TOUCH_TYPE_CANCEL) {
+                qemu_input_queue_mtt(con, mtt_type, slot, -1);
+            } else {
+                qemu_input_queue_mtt(con, mtt_type, slot, slot);
+                qemu_input_queue_mtt_abs(con, INPUT_AXIS_X, xs[i], 0,
+                                         w, slot, slot);
+                qemu_input_queue_mtt_abs(con, INPUT_AXIS_Y, ys[i], 0,
+                                         h, slot, slot);
+            }
+            sent = true;
+        }
+        if (sent) {
+            qemu_input_event_sync();
+        }
+    }
+    unlock(locked);
+}
+
 void ishplus_input_stylus(int in_proximity, int touching,
                           int x, int y, int pressure, int distance,
                           int tilt_x, int tilt_y, int rotation,
@@ -463,6 +562,29 @@ void ishplus_input_stylus(int in_proximity, int touching,
                                  surface_size(con, true),
                                  pressure, distance, tilt_x, tilt_y,
                                  rotation, btn1, btn2);
+    }
+    unlock(locked);
+}
+
+void ishplus_input_stylus_batch(const int32_t *events, int count)
+{
+    bool locked;
+    QemuConsole *con;
+
+    if (!events || count <= 0) {
+        return;
+    }
+
+    lock(&locked);
+    con = input_console();
+    if (con) {
+        int w = surface_size(con, false);
+        int h = surface_size(con, true);
+        for (int i = 0; i < count; i++) {
+            const int32_t *e = events + i * 11;
+            virtio_stylus_send_event(e[0], e[1], e[2], e[3], w, h,
+                                     e[4], e[5], e[6], e[7], e[8], e[9], e[10]);
+        }
     }
     unlock(locked);
 }

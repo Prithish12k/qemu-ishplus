@@ -8,6 +8,7 @@
   ishplus_display_attach;
   ishplus_display_detach;
   ishplus_display_set_size;
+  ishplus_display_set_refresh_rate;
   ishplus_input_pointer;
   ishplus_input_button;
   ishplus_input_scroll;
@@ -17,7 +18,9 @@
   ishplus_input_motion;
   ishplus_input_touch;
   ishplus_input_touch_sync;
+  ishplus_input_touch_frame;
   ishplus_input_stylus;
+  ishplus_input_stylus_batch;
   ishplus_audio_available;
   ishplus_display_set_gpu_frames;
   bql_lock_impl;
